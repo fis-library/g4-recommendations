@@ -1,0 +1,12 @@
+[
+  {"id": "bk_0001", "title": "Cien años de soledad", "authors": ["Gabriel García Márquez"], "year": 1967, "genres": ["Novela", "Realismo mágico"], "language": "es", "externalRating": {"source": "Open Library", "average": 4.1, "count": 2340}},
+  {"id": "bk_0002", "title": "Don Quijote de la Mancha", "authors": ["Miguel de Cervantes"], "year": 1605, "genres": ["Novela", "Clásico"], "language": "es", "externalRating": {"source": "Open Library", "average": 4.0, "count": 3120}},
+  {"id": "bk_0003", "title": "El nombre de la rosa", "authors": ["Umberto Eco"], "year": 1980, "genres": ["Novela", "Histórica", "Policiaca"], "language": "es", "externalRating": {"source": "Open Library", "average": 4.2, "count": 1875}},
+  {"id": "bk_0004", "title": "Crónica de una muerte anunciada", "authors": ["Gabriel García Márquez"], "year": 1981, "genres": ["Novela", "Realismo mágico"], "language": "es", "externalRating": {"source": "Open Library", "average": 4.0, "count": 1410}},
+  {"id": "bk_0005", "title": "La casa de los espíritus", "authors": ["Isabel Allende"], "year": 1982, "genres": ["Novela", "Realismo mágico"], "language": "es", "externalRating": {"source": "Open Library", "average": 4.2, "count": 1290}},
+  {"id": "bk_0006", "title": "Pedro Páramo", "authors": ["Juan Rulfo"], "year": 1955, "genres": ["Novela", "Realismo mágico"], "language": "es", "externalRating": {"source": "Open Library", "average": 3.9, "count": 860}},
+  {"id": "bk_0007", "title": "La sombra del viento", "authors": ["Carlos Ruiz Zafón"], "year": 2001, "genres": ["Novela", "Misterio"], "language": "es", "externalRating": {"source": "Open Library", "average": 4.3, "count": 2950}},
+  {"id": "bk_0008", "title": "Rayuela", "authors": ["Julio Cortázar"], "year": 1963, "genres": ["Novela"], "language": "es", "externalRating": {"source": "Open Library", "average": 3.9, "count": 970}},
+  {"id": "bk_0009", "title": "Patria", "authors": ["Fernando Aramburu"], "year": 2016, "genres": ["Novela", "Histórica"], "language": "es", "externalRating": null},
+  {"id": "bk_0010", "title": "Los renglones torcidos de Dios", "authors": ["Torcuato Luca de Tena"], "year": 1979, "genres": ["Novela", "Misterio"], "language": "es", "externalRating": {"source": "Open Library", "average": 4.2, "count": 640}}
+]

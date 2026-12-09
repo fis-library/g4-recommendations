@@ -1,0 +1,22 @@
+# MongoDB para desarrollo local, compartido por los dos micros de G4
+# (g4-reviews usa reviews_db y g4-recommendations, recommendations_db).
+# El proyecto se llama "g4" en los dos repos: levantarlo desde cualquiera reutiliza
+# el mismo contenedor y volumen, sin conflicto de nombre ni de puerto.
+name: g4
+
+services:
+  mongo:
+    image: mongo:7
+    container_name: g4-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mongo-data:
