@@ -18,6 +18,7 @@ from recommendations.serializers import (
     BatchDetailSerializer,
     BatchSerializer,
     PaginatedBatchListSerializer,
+    RecalculateResultSerializer,
     RecommendationUsageSerializer,
 )
 
@@ -159,4 +160,17 @@ class DevEventView(InternalAPIView):
 class DevRecalculateView(InternalAPIView):
     """/dev/recalculate (solo dummy)"""
 
-    post = stub("Interna", "Lanza a mano el recálculo automático", "FREQ-010, PREQ-006")
+    @extend_schema(
+        tags=["Interna"],
+        summary="Lanza a mano el recálculo automático",
+        description=(
+            "Requisitos: FREQ-010, PREQ-006. Solo en la dummy. Sin cuerpo. Crea un lote SCHEDULED "
+            "para cada usuario de prueba con plan MEDIUM o ADVANCED (plan de `users.json`). No "
+            "consume el límite mensual. Se salta a quien ya tiene un lote en curso."
+        ),
+        request=None,
+        responses={202: RecalculateResultSerializer},
+    )
+    def post(self, request):
+        result = services.recalculate_scheduled()
+        return Response(RecalculateResultSerializer(result).data, status=status.HTTP_202_ACCEPTED)

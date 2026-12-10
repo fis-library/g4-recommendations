@@ -1,4 +1,4 @@
-"""Lotes de recomendaciones: pedir lote y cálculo en segundo plano simulado (FREQ-001)."""
+"""Lotes de recomendaciones: pedir lote, cálculo simulado, consulta y recálculo (FREQ-001, 002, 010)."""
 
 from datetime import timedelta
 
@@ -347,3 +347,74 @@ class UsageTests(TestCase):
         response = self.client.get(self.URL, **auth(plan="GOLD"))
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["code"], "VALIDATION_ERROR")
+
+
+class RecalculateTests(TestCase):
+    """POST /dev/recalculate (FREQ-010). Planes de users.json: u_123 y u_203 MEDIUM, u_201 ADVANCED, u_202 BASIC."""
+
+    URL = "/api/v1/dev/recalculate"
+
+    def post(self):
+        return self.client.post(self.URL)
+
+    def test_no_token_needed(self):
+        self.assertEqual(self.post().status_code, 202)
+
+    def test_creates_scheduled_batches_for_medium_and_advanced(self):
+        response = self.post()
+
+        self.assertEqual(response.status_code, 202)
+        body = response.json()
+        self.assertEqual(body["skipped"], [])
+        created = {c["userId"]: c for c in body["created"]}
+        self.assertEqual(set(created), {"u_123", "u_201", "u_203"})
+        self.assertEqual((created["u_123"]["plan"], created["u_123"]["size"]), ("MEDIUM", 10))
+        self.assertEqual((created["u_201"]["plan"], created["u_201"]["size"]), ("ADVANCED", 20))
+
+        batches = RecommendationBatch.objects.all()
+        self.assertEqual(batches.count(), 3)
+        for batch in batches:
+            self.assertEqual(batch.origin, "SCHEDULED")
+            self.assertEqual(batch.status, "PENDING")
+        self.assertEqual(
+            set(batches.values_list("id", flat=True)), {c["batchId"] for c in body["created"]}
+        )
+
+    def test_basic_users_are_not_recalculated(self):
+        self.post()
+        self.assertFalse(RecommendationBatch.objects.filter(user_id="u_202").exists())
+
+    def test_skips_users_with_batch_in_progress(self):
+        in_progress = RecommendationBatch.objects.create(user_id="u_123", size=10)
+
+        body = self.post().json()
+
+        self.assertEqual(
+            body["skipped"], [{"userId": "u_123", "reason": "BATCH_IN_PROGRESS", "batchId": in_progress.id}]
+        )
+        self.assertNotIn("u_123", {c["userId"] for c in body["created"]})
+        self.assertEqual(RecommendationBatch.objects.filter(user_id="u_123").count(), 1)
+
+    def test_completes_due_batches_before_checking(self):
+        make_due(RecommendationBatch.objects.create(user_id="u_123", size=10))
+        body = self.post().json()
+        self.assertIn("u_123", {c["userId"] for c in body["created"]})
+
+    def test_does_not_consume_monthly_limit(self):
+        self.post()
+        RecommendationBatch.objects.filter(origin="SCHEDULED").update(status="DONE")
+
+        self.assertEqual(services.batches_used_this_month("u_123"), 0)
+        usage = self.client.get("/api/v1/recommendation-usage/me", **auth("u_123", "MEDIUM")).json()
+        self.assertEqual(usage["used"], 0)
+
+    def test_scheduled_batch_completes_and_is_visible_to_user(self):
+        batch_id = {c["userId"]: c for c in self.post().json()["created"]}["u_201"]["batchId"]
+        make_due(RecommendationBatch.objects.get(pk=batch_id))
+
+        with self.assertLogs("events", level="INFO") as logs:
+            body = self.client.get(f"{URL}/{batch_id}", **auth("u_201")).json()
+
+        self.assertEqual((body["status"], body["origin"]), ("DONE", "SCHEDULED"))
+        self.assertEqual(len(body["recommendations"]), 10)  # catálogo mock de 10 libros
+        self.assertIn('"origin": "SCHEDULED"', logs.output[0])

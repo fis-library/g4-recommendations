@@ -7,9 +7,26 @@ API dummy del micro de Recomendaciones de G4: lotes de recomendaciones personali
 Stack: Django 5.2 + Django REST Framework + MongoDB (`django-mongodb-backend`).
 Puerto local **8011**, base de datos `recommendations_db`.
 
-> **Estado: esqueleto.** Todas las rutas del documento están registradas y aplican ya la
-> autenticación y los permisos, pero responden `501 NOT_IMPLEMENTED`. Solo `/health`, `/ready`
-> y `/docs` funcionan del todo. Los requisitos se van implementando endpoint a endpoint.
+> **Estado: en desarrollo.** Todas las rutas del documento están registradas y aplican ya la
+> autenticación y los permisos. Las que aún no están implementadas responden
+> `501 NOT_IMPLEMENTED`. Los requisitos se van implementando endpoint a endpoint.
+
+| Implementado | Rutas |
+|---|---|
+| Lotes de recomendaciones (FREQ-001, 002, 010) | `POST/GET /recommendation-batches`, `GET /recommendation-batches/{batchId}`, `GET /recommendation-usage/me`, `POST /dev/recalculate` |
+| Interna | `/health`, `/ready`, `/docs` |
+
+## Lotes de recomendaciones (mock)
+
+- `POST /recommendation-batches` responde 202 con el lote `PENDING`. No hay worker: el lote pasa
+  a `DONE` la primera vez que se consulta (GET de lotes, otro POST o `/dev/recalculate`) pasados
+  `BATCH_DELAY_SECONDS` (5 s, en `config/settings.py`), y entonces publica `recommendation.batch.ready`.
+- Tamaño del lote y límite mensual según `X-Plan` (`PLAN_LIMITS`). Los lotes `SCHEDULED` no
+  consumen el límite. El conteo mensual es local y provisional (ver `TODO(SPHERE)` en
+  `recommendations/services.py`).
+- Los usuarios de `users.json` reciben lotes `PERSONALIZED`; cualquier otro, `TRENDING`.
+- `POST /dev/recalculate` crea un lote `SCHEDULED` para los usuarios de prueba MEDIUM y ADVANCED
+  (campo `plan` de `users.json`), salvo los que ya tienen uno en curso.
 
 ## Arranque
 
@@ -51,6 +68,9 @@ python manage.py test                   # necesita Mongo arrancado
 ```bash
 curl localhost:8011/api/v1/health
 curl -H "Authorization: Bearer dummy-u_123" -H "X-Plan: MEDIUM" localhost:8011/api/v1/recommendation-usage/me
+curl -X POST -H "Authorization: Bearer dummy-u_123" -H "X-Plan: MEDIUM" localhost:8011/api/v1/recommendation-batches
+curl -H "Authorization: Bearer dummy-u_123" localhost:8011/api/v1/recommendation-batches/<batchId>   # DONE pasados 5 s
+curl -X POST localhost:8011/api/v1/dev/recalculate
 ```
 
 ## Estructura

@@ -9,6 +9,7 @@ Hecho:
   plano) y publicar ``recommendation.batch.ready``. No hay worker: el lote se completa la
   primera vez que alguien lo consulta pasado ese tiempo (``complete_due_batches``).
 - Consultar mis lotes y el detalle de uno (FREQ-002) y el uso del mes.
+- Recálculo automático (FREQ-010): lotes SCHEDULED para MEDIUM y ADVANCED.
 
 Pendiente (otros issues):
 
@@ -25,6 +26,7 @@ from rest_framework import status
 
 from common.events import publish
 from common.exceptions import ApiError
+from common.mock_data import users as mock_users
 from common.plans import get_limit, get_plan, next_renewal_date, usage_limit_exceeded
 from recommendations import engine
 from recommendations.models import Recommendation, RecommendationBatch
@@ -162,6 +164,40 @@ def request_batch(request):
         origin=RecommendationBatch.Origin.USER,
         strategy=engine.choose_strategy(user_id),
     )
+
+
+# Recálculo automático (FREQ-010, PREQ-006)
+
+
+def recalculate_scheduled():
+    """
+    Crea un lote SCHEDULED para cada usuario cuyo plan incluye recálculo automático
+    (MEDIUM semanal, ADVANCED diario). No consume el límite mensual (FREQ-010). Se salta a los
+    usuarios que ya tienen un lote en curso (solo uno a la vez, FREQ-001).
+
+    En la dummy se lanza a mano con POST /dev/recalculate, para todos los usuarios de
+    ``users.json`` con su campo ``plan``, sin mirar la frecuencia. Futuro: tarea programada
+    (diaria y semanal) y plan de cada usuario sacado de SPHERE.
+    """
+    complete_due_batches()
+    created, skipped = [], []
+    for user in mock_users().values():
+        plan = user.get("plan", settings.DEFAULT_PLAN)
+        limits = settings.PLAN_LIMITS[plan]
+        if not limits["autoRecalculation"]:
+            continue
+        in_progress = get_batch_in_progress(user["id"])
+        if in_progress:
+            skipped.append({"user_id": user["id"], "reason": "BATCH_IN_PROGRESS", "batch_id": in_progress.id})
+            continue
+        batch = RecommendationBatch.objects.create(
+            user_id=user["id"],
+            size=limits[BATCH_SIZE],
+            origin=RecommendationBatch.Origin.SCHEDULED,
+            strategy=engine.choose_strategy(user["id"]),
+        )
+        created.append({"batch_id": batch.id, "user_id": user["id"], "plan": plan, "size": batch.size})
+    return {"created": created, "skipped": skipped}
 
 
 # Consultar lotes (FREQ-002)

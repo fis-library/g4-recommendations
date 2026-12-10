@@ -6,6 +6,7 @@ Hecho:
 - ``BatchCreatedSerializer``: respuesta 202 de POST /recommendation-batches.
 - ``BatchSerializer`` (lista, sin ``recommendations``) y ``BatchDetailSerializer`` (con ellas).
 - ``RecommendationUsageSerializer``: GET /recommendation-usage/me.
+- ``RecalculateResultSerializer``: POST /dev/recalculate.
 
 Pendiente (otros issues):
 
@@ -60,6 +61,26 @@ class PaginatedBatchListSerializer(serializers.Serializer):
     next = serializers.CharField(allow_null=True)
     previous = serializers.CharField(allow_null=True)
     results = BatchSerializer(many=True)
+
+
+class RecalculateCreatedSerializer(serializers.Serializer):
+    batch_id = serializers.CharField()
+    user_id = serializers.CharField()
+    plan = serializers.CharField()
+    size = serializers.IntegerField()
+
+
+class RecalculateSkippedSerializer(serializers.Serializer):
+    user_id = serializers.CharField()
+    reason = serializers.CharField()
+    batch_id = serializers.CharField()
+
+
+class RecalculateResultSerializer(serializers.Serializer):
+    """Respuesta 202 de POST /dev/recalculate: lotes creados y usuarios saltados."""
+
+    created = RecalculateCreatedSerializer(many=True)
+    skipped = RecalculateSkippedSerializer(many=True)
 
 
 class RecommendationUsageSerializer(serializers.Serializer):
