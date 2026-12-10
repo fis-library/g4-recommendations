@@ -1,10 +1,18 @@
 """
-Vistas del micro de Recomendaciones. Todas son stubs (501) salvo la autenticación y los
-permisos, que ya se aplican. Ver «Endpoints de la API» en el documento de requisitos.
+Vistas del micro de Recomendaciones. Las que siguen como ``stub(...)`` responden 501 (tras
+aplicar autenticación y permisos). Ver «Endpoints de la API» en el documento de requisitos.
 """
 
+from django.urls import reverse
+from drf_spectacular.utils import OpenApiResponse, extend_schema
+from rest_framework import status
+from rest_framework.response import Response
+
+from common.serializers import ErrorSerializer
 from common.stubs import stub
 from common.views import BaseAPIView, InternalAPIView
+from recommendations import services
+from recommendations.serializers import BatchCreatedSerializer
 
 TAG = "Recomendaciones"
 
@@ -13,7 +21,32 @@ class BatchListView(BaseAPIView):
     """/recommendation-batches"""
 
     get = stub(TAG, "Mis lotes, el más reciente primero", "FREQ-002")
-    post = stub(TAG, "Pide un lote nuevo (202, asíncrono)", "FREQ-001, PREQ-001, PREQ-002")
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Pide un lote nuevo (202, asíncrono)",
+        description=(
+            "Requisitos: FREQ-001, PREQ-001, PREQ-002. Sin cuerpo. El lote se calcula en segundo "
+            "plano: se responde 202 con el lote PENDING y la cabecera `Location`. En la dummy pasa "
+            "a DONE a los `BATCH_DELAY_SECONDS` (al primer GET pasado ese tiempo) y publica "
+            "`recommendation.batch.ready`. El tamaño depende del plan."
+        ),
+        request=None,
+        responses={
+            202: BatchCreatedSerializer,
+            401: OpenApiResponse(ErrorSerializer, description="UNAUTHENTICATED"),
+            403: OpenApiResponse(ErrorSerializer, description="USAGE_LIMIT_EXCEEDED (maxRecommendationBatches)"),
+            409: OpenApiResponse(ErrorSerializer, description="BATCH_IN_PROGRESS, con batchId del lote en curso"),
+        },
+    )
+    def post(self, request):
+        batch = services.request_batch(request)
+        location = reverse("batch-detail", kwargs={"batch_id": batch.id})
+        return Response(
+            BatchCreatedSerializer(batch).data,
+            status=status.HTTP_202_ACCEPTED,
+            headers={"Location": location},
+        )
 
 
 class BatchDetailView(BaseAPIView):

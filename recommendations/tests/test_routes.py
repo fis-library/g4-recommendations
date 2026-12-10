@@ -7,7 +7,6 @@ USER = {"HTTP_AUTHORIZATION": "Bearer dummy-u_123"}
 # (método, ruta, ¿requiere token?)
 ROUTES = [
     ("get", "/api/v1/recommendation-batches", True),
-    ("post", "/api/v1/recommendation-batches", True),
     ("get", "/api/v1/recommendation-batches/b_77", True),
     ("get", "/api/v1/recommendations?status=PENDING", True),
     ("get", "/api/v1/recommendations/r_1", True),

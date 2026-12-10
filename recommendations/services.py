@@ -1,10 +1,153 @@
 """
-Lógica de negocio del micro de Recomendaciones. Pendiente de implementar.
+Lógica de negocio del micro de Recomendaciones.
 
-- Pedir lote: límite mensual (PREQ-001), tamaño según plan (PREQ-002), un solo lote en curso.
+Hecho:
+
+- Pedir lote (FREQ-001): límite mensual (PREQ-001), tamaño según plan (PREQ-002), un solo
+  lote en curso por usuario.
 - Completar el lote pasados ``settings.BATCH_DELAY_SECONDS`` (mock del cálculo en segundo
-  plano) y publicar ``recommendation.batch.ready``.
+  plano) y publicar ``recommendation.batch.ready``. No hay worker: el lote se completa la
+  primera vez que alguien lo consulta pasado ese tiempo (``complete_due_batches``).
+
+Pendiente (otros issues):
+
 - Responder a una recomendación; ACCEPTED hace el POST (mock) a la wishlist de Biblioteca.
 - Preferencias (PREQ-004) y borrado del perfil de gustos al desactivar la personalización.
-- Handlers de eventos entrantes (FREQ-011, FREQ-013) y recálculo programado (FREQ-010).
+- Handlers de eventos entrantes (FREQ-011, FREQ-013).
 """
+
+from datetime import datetime, timedelta, timezone as dt_timezone
+
+from django.conf import settings
+from django.utils import timezone
+from rest_framework import status
+
+from common.events import publish
+from common.exceptions import ApiError
+from common.plans import get_limit, usage_limit_exceeded
+from recommendations import engine
+from recommendations.models import Recommendation, RecommendationBatch
+
+BATCH_LIMIT = "maxRecommendationBatches"
+BATCH_SIZE = "recommendationBatchSize"
+
+
+# Uso mensual (PREQ-001)
+
+
+def month_start(now=None):
+    """Día 1 del mes actual a las 00:00 UTC: desde cuándo cuentan los lotes del mes."""
+    now = now or timezone.now()
+    return datetime(now.year, now.month, 1, tzinfo=dt_timezone.utc)
+
+
+def batches_used_this_month(user_id):
+    """Lotes pedidos por el usuario este mes. Los SCHEDULED (FREQ-010) no consumen."""
+    return RecommendationBatch.objects.filter(
+        user_id=user_id,
+        origin=RecommendationBatch.Origin.USER,
+        created_at__gte=month_start(),
+    ).count()
+
+
+# Cálculo en segundo plano (mock)
+
+
+def _batch_delay():
+    return timedelta(seconds=settings.BATCH_DELAY_SECONDS)
+
+
+def complete_batch(batch):
+    """
+    Pasa el lote a DONE, crea sus recomendaciones y publica ``recommendation.batch.ready``.
+
+    El cambio de estado se hace con un ``update`` condicionado a PENDING, para que dos
+    peticiones a la vez no lo completen dos veces. Devuelve True si lo ha completado esta llamada.
+    """
+    finished_at = batch.created_at + _batch_delay()
+    claimed = RecommendationBatch.objects.filter(
+        pk=batch.pk, status=RecommendationBatch.Status.PENDING
+    ).update(status=RecommendationBatch.Status.DONE, finished_at=finished_at)
+    if not claimed:
+        return False
+
+    candidates = engine.build_candidates(batch.user_id, batch.strategy, batch.size)
+    Recommendation.objects.bulk_create(
+        [
+            Recommendation(
+                batch=batch,
+                user_id=batch.user_id,
+                book_id=c.book_id,
+                score=c.score,
+                reason_text=c.reason_text,
+                reason_book_id=c.reason_book_id,
+                reason_genre=c.reason_genre,
+                created_at=finished_at,
+            )
+            for c in candidates
+        ]
+    )
+    batch.status = RecommendationBatch.Status.DONE
+    batch.finished_at = finished_at
+
+    publish(
+        "recommendation.batch.ready",
+        {
+            "batchId": batch.id,
+            "userId": batch.user_id,
+            "origin": batch.origin,
+            "strategy": batch.strategy,
+            "count": len(candidates),
+        },
+    )
+    return True
+
+
+def complete_due_batches(user_id=None):
+    """Completa los lotes PENDING que ya han cumplido ``BATCH_DELAY_SECONDS`` (de un usuario o todos)."""
+    due = RecommendationBatch.objects.filter(
+        status=RecommendationBatch.Status.PENDING,
+        created_at__lte=timezone.now() - _batch_delay(),
+    )
+    if user_id is not None:
+        due = due.filter(user_id=user_id)
+    return sum(complete_batch(batch) for batch in due)
+
+
+# Pedir lote (FREQ-001)
+
+
+def get_batch_in_progress(user_id):
+    return RecommendationBatch.objects.filter(
+        user_id=user_id, status=RecommendationBatch.Status.PENDING
+    ).first()
+
+
+def request_batch(request):
+    """Crea un lote PENDING pedido por el usuario. 409 si ya hay uno en curso, 403 si no le quedan."""
+    user_id = request.user.id
+    complete_due_batches(user_id)
+
+    in_progress = get_batch_in_progress(user_id)
+    if in_progress:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "BATCH_IN_PROGRESS",
+            "Ya estamos preparando un lote de recomendaciones.",
+            batchId=in_progress.id,
+        )
+
+    max_batches = get_limit(request, BATCH_LIMIT)
+    if batches_used_this_month(user_id) >= max_batches:
+        raise usage_limit_exceeded(
+            BATCH_LIMIT,
+            max_batches,
+            f"Has pedido los {max_batches} lotes de recomendaciones de este mes.",
+        )
+
+    return RecommendationBatch.objects.create(
+        user_id=user_id,
+        size=get_limit(request, BATCH_SIZE),
+        origin=RecommendationBatch.Origin.USER,
+        strategy=engine.choose_strategy(user_id),
+    )
