@@ -6,13 +6,13 @@ Modelos del micro de Recomendaciones (colecciones de MongoDB).
 - IREQ-002 ``Recommendation``: batch, userId, bookId, score (0-1), motivo (texto, libro o
   género que lo origina), status (PENDING / ACCEPTED / DISMISSED / NOT_INTERESTED),
   createdAt, respondedAt.
-
-Pendientes (otros issues):
-
 - IREQ-003 ``Preferences``: userId (único), personalizationEnabled, likedGenres,
   excludedGenres, languages (listas), updatedAt.
-- IREQ-004 ``UserSignal``: perfil de gustos alimentado por eventos (valoraciones, biblioteca,
-  lecturas completadas).
+- IREQ-004 ``UserSignal``: perfil de gustos (tabla de señales) alimentado por eventos
+  (valoraciones, biblioteca, lecturas completadas). Una fila por (usuario, libro, tipo).
+
+Pendiente (otros issues):
+
 - IREQ-005 ``IndexedBook``: copia de Catálogo (de momento sale de ``common/data/books.json``).
 """
 
@@ -20,6 +20,7 @@ import uuid
 
 from django.db import models
 from django.utils import timezone
+from django_mongodb_backend.fields import ArrayField
 
 
 def _new_id(prefix):
@@ -96,3 +97,64 @@ class Recommendation(models.Model):
 
     def __str__(self):
         return f"{self.id} ({self.book_id}, {self.score:.2f})"
+
+
+class Preferences(models.Model):
+    """
+    IREQ-003: preferencias de recomendación de un usuario (FREQ-007). Una por usuario.
+
+    Si el usuario nunca las ha guardado no hay fila: se usan los valores por defecto
+    (personalización activa y listas vacías).
+    """
+
+    user_id = models.CharField(max_length=64, unique=True)
+    personalization_enabled = models.BooleanField(default=True)
+    liked_genres = ArrayField(models.CharField(max_length=64), default=list, blank=True)
+    excluded_genres = ArrayField(models.CharField(max_length=64), default=list, blank=True)
+    languages = ArrayField(models.CharField(max_length=8), default=list, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "preferencias"
+        verbose_name_plural = "preferencias"
+
+    def __str__(self):
+        return f"Preferencias de {self.user_id}"
+
+
+class UserSignal(models.Model):
+    """
+    IREQ-004: señal del perfil de gustos (vista materializada alimentada por eventos, FREQ-011).
+
+    Una fila por (usuario, libro, tipo); un evento nuevo del mismo tipo la sobrescribe:
+
+    - RATING: nota que el usuario dio al libro (``review.created`` / ``review.updated``;
+      ``review.deleted`` la borra). Copia de Reseñas.
+    - LIBRARY: el libro está en su biblioteca, con su estado (``library.book.added`` /
+      ``library.book.status.changed``). Copia de Biblioteca.
+    - COMPLETED: lectura completada (``progress.completed``). Copia de Estadísticas.
+    """
+
+    class Kind(models.TextChoices):
+        RATING = "RATING", "Valoración"
+        LIBRARY = "LIBRARY", "En la biblioteca"
+        COMPLETED = "COMPLETED", "Lectura completada"
+
+    user_id = models.CharField(max_length=64, db_index=True)
+    book_id = models.CharField(max_length=32)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    rating = models.PositiveSmallIntegerField(null=True, blank=True, help_text="Solo en RATING (1-5).")
+    library_status = models.CharField(max_length=32, blank=True, default="", help_text="Solo en LIBRARY.")
+    source_event = models.CharField(max_length=64, help_text="Último evento que la actualizó.")
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        verbose_name = "señal del perfil de gustos"
+        verbose_name_plural = "señales del perfil de gustos"
+        constraints = [
+            models.UniqueConstraint(fields=["user_id", "book_id", "kind"], name="unique_signal_per_user_book_kind"),
+        ]
+
+    def __str__(self):
+        return f"{self.user_id} {self.kind} {self.book_id}"
