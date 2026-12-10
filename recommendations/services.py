@@ -8,6 +8,7 @@ Hecho:
 - Completar el lote pasados ``settings.BATCH_DELAY_SECONDS`` (mock del cálculo en segundo
   plano) y publicar ``recommendation.batch.ready``. No hay worker: el lote se completa la
   primera vez que alguien lo consulta pasado ese tiempo (``complete_due_batches``).
+- Consultar mis lotes y el detalle de uno (FREQ-002) y el uso del mes.
 
 Pendiente (otros issues):
 
@@ -24,7 +25,7 @@ from rest_framework import status
 
 from common.events import publish
 from common.exceptions import ApiError
-from common.plans import get_limit, usage_limit_exceeded
+from common.plans import get_limit, get_plan, next_renewal_date, usage_limit_exceeded
 from recommendations import engine
 from recommendations.models import Recommendation, RecommendationBatch
 
@@ -33,6 +34,14 @@ BATCH_SIZE = "recommendationBatchSize"
 
 
 # Uso mensual (PREQ-001)
+#
+# TODO(SPHERE): la limitación mensual es provisional y hay que cambiar la lógica para que
+# funcione con SPHERE. Ahora el micro cuenta él mismo los lotes del mes en Mongo
+# (``batches_used_this_month``), lee el máximo de ``settings.PLAN_LIMITS`` según la cabecera
+# ``X-Plan`` y calcula ``renewsAt`` como el día 1 del mes siguiente. Con SPHERE, el plan, el
+# máximo, el uso consumido y la fecha de renovación deben venir de SPHERE: comprobar el límite
+# antes de crear el lote, notificar el consumo al crearlo (los SCHEDULED no consumen) y servir
+# ``/recommendation-usage/me`` con sus datos. Afecta a ``request_batch`` y ``monthly_usage``.
 
 
 def month_start(now=None):
@@ -137,6 +146,8 @@ def request_batch(request):
             batchId=in_progress.id,
         )
 
+    # TODO(SPHERE): sustituir este conteo local por la comprobación del límite en SPHERE
+    # (ver «Uso mensual» arriba).
     max_batches = get_limit(request, BATCH_LIMIT)
     if batches_used_this_month(user_id) >= max_batches:
         raise usage_limit_exceeded(
@@ -151,3 +162,36 @@ def request_batch(request):
         origin=RecommendationBatch.Origin.USER,
         strategy=engine.choose_strategy(user_id),
     )
+
+
+# Consultar lotes (FREQ-002)
+
+
+def list_batches(user_id):
+    """Lotes del usuario, el más reciente primero (completando antes los que ya toquen)."""
+    complete_due_batches(user_id)
+    return RecommendationBatch.objects.filter(user_id=user_id).order_by("-created_at")
+
+
+def get_batch(user_id, batch_id):
+    """Lote del usuario. 404 BATCH_NOT_FOUND si no existe o es de otro usuario."""
+    complete_due_batches(user_id)
+    batch = RecommendationBatch.objects.filter(pk=batch_id, user_id=user_id).first()
+    if batch is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "BATCH_NOT_FOUND", "El lote no existe.")
+    return batch
+
+
+# Uso del mes (FREQ-001, PREQ-001).
+# TODO(SPHERE): estos datos deben salir de SPHERE, no del conteo local (ver «Uso mensual» arriba).
+
+
+def monthly_usage(request):
+    return {
+        "plan": get_plan(request),
+        "limit": BATCH_LIMIT,
+        "used": batches_used_this_month(request.user.id),
+        "max": get_limit(request, BATCH_LIMIT),
+        "batch_size": get_limit(request, BATCH_SIZE),
+        "renews_at": next_renewal_date(),
+    }

@@ -5,6 +5,7 @@ from datetime import timedelta
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from common.plans import next_renewal_date
 from recommendations import services
 from recommendations.models import Recommendation, RecommendationBatch
 
@@ -194,3 +195,155 @@ class CompleteBatchTests(TestCase):
         self.assertEqual(services.complete_due_batches(), 1)
         batch.refresh_from_db()
         self.assertEqual(batch.finished_at, batch.created_at)
+
+
+class ListBatchesTests(TestCase):
+    def test_requires_token(self):
+        response = self.client.get(URL)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "UNAUTHENTICATED")
+
+    def test_empty(self):
+        response = self.client.get(URL, **auth())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"count": 0, "next": None, "previous": None, "results": []})
+
+    def test_only_mine_most_recent_first_without_recommendations(self):
+        now = timezone.now()
+        old = RecommendationBatch.objects.create(
+            user_id="u_123", size=5, status="DONE", created_at=now - timedelta(days=2),
+            finished_at=now - timedelta(days=2),
+        )
+        new = RecommendationBatch.objects.create(user_id="u_123", size=5, created_at=now)
+        RecommendationBatch.objects.create(user_id="u_201", size=5, created_at=now)
+
+        body = self.client.get(URL, **auth()).json()
+
+        self.assertEqual(body["count"], 2)
+        self.assertEqual([b["id"] for b in body["results"]], [new.id, old.id])
+        self.assertEqual(
+            set(body["results"][0]),
+            {"id", "status", "size", "strategy", "origin", "createdAt", "finishedAt"},
+        )
+        self.assertIsNone(body["results"][0]["finishedAt"])
+
+    def test_pagination(self):
+        for i in range(3):
+            RecommendationBatch.objects.create(
+                user_id="u_123", size=5, status="DONE", created_at=timezone.now() - timedelta(hours=i)
+            )
+        body = self.client.get(URL + "?limit=2&offset=0", **auth()).json()
+        self.assertEqual(body["count"], 3)
+        self.assertEqual(len(body["results"]), 2)
+        self.assertIn("offset=2", body["next"])
+        self.assertIsNone(body["previous"])
+
+    def test_completes_due_batches(self):
+        batch = make_due(RecommendationBatch.objects.create(user_id="u_123", size=5))
+        body = self.client.get(URL, **auth()).json()
+        self.assertEqual(body["results"][0]["id"], batch.id)
+        self.assertEqual(body["results"][0]["status"], "DONE")
+        self.assertIsNotNone(body["results"][0]["finishedAt"])
+
+
+class BatchDetailTests(TestCase):
+    def url(self, batch_id):
+        return f"{URL}/{batch_id}"
+
+    def test_requires_token(self):
+        self.assertEqual(self.client.get(self.url("b_77")).status_code, 401)
+
+    def test_pending_batch_has_no_recommendations(self):
+        batch_id = self.client.post(URL, **auth(plan="MEDIUM")).json()["id"]
+
+        response = self.client.get(self.url(batch_id), **auth())
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["id"], batch_id)
+        self.assertEqual(body["status"], "PENDING")
+        self.assertEqual(body["size"], 10)
+        self.assertEqual(body["strategy"], "PERSONALIZED")
+        self.assertEqual(body["origin"], "USER")
+        self.assertIsNone(body["finishedAt"])
+        self.assertEqual(body["recommendations"], [])
+
+    def test_done_after_delay_with_recommendations(self):
+        batch_id = self.client.post(URL, **auth(plan="BASIC")).json()["id"]
+        make_due(RecommendationBatch.objects.get(pk=batch_id))
+
+        with self.assertLogs("events", level="INFO") as logs:
+            body = self.client.get(self.url(batch_id), **auth()).json()
+
+        self.assertEqual(body["status"], "DONE")
+        self.assertRegex(body["finishedAt"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual(len(body["recommendations"]), 5)
+        first = body["recommendations"][0]
+        self.assertEqual(set(first), {"id", "bookId", "score", "status"})
+        self.assertTrue(first["id"].startswith("r_"))
+        self.assertTrue(first["bookId"].startswith("bk_"))
+        self.assertEqual(first["status"], "PENDING")
+        scores = [r["score"] for r in body["recommendations"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertIn("recommendation.batch.ready", logs.output[0])
+
+        # Un segundo GET no vuelve a publicar ni a crear recomendaciones.
+        second = self.client.get(self.url(batch_id), **auth()).json()
+        self.assertEqual(second["recommendations"], body["recommendations"])
+
+    def test_not_found(self):
+        response = self.client.get(self.url("b_nope"), **auth())
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "BATCH_NOT_FOUND")
+
+    def test_other_users_batch_is_not_found(self):
+        batch = RecommendationBatch.objects.create(user_id="u_201", size=5)
+        response = self.client.get(self.url(batch.id), **auth("u_123"))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "BATCH_NOT_FOUND")
+
+
+class UsageTests(TestCase):
+    URL = "/api/v1/recommendation-usage/me"
+
+    def test_requires_token(self):
+        self.assertEqual(self.client.get(self.URL).status_code, 401)
+
+    def test_no_usage(self):
+        body = self.client.get(self.URL, **auth(plan="MEDIUM")).json()
+        self.assertEqual(
+            body,
+            {
+                "plan": "MEDIUM",
+                "limit": "maxRecommendationBatches",
+                "used": 0,
+                "max": 8,
+                "batchSize": 10,
+                "renewsAt": next_renewal_date().isoformat(),
+            },
+        )
+
+    def test_default_plan_is_basic(self):
+        body = self.client.get(self.URL, **auth()).json()
+        self.assertEqual((body["plan"], body["max"], body["batchSize"]), ("BASIC", 2, 5))
+
+    def test_counts_only_my_user_batches_this_month(self):
+        last_month = services.month_start() - timedelta(days=1)
+        RecommendationBatch.objects.create(user_id="u_123", size=5, status="DONE")
+        RecommendationBatch.objects.create(user_id="u_123", size=5)
+        RecommendationBatch.objects.create(user_id="u_123", size=5, status="DONE", origin="SCHEDULED")
+        RecommendationBatch.objects.create(user_id="u_123", size=5, status="DONE", created_at=last_month)
+        RecommendationBatch.objects.create(user_id="u_201", size=5, status="DONE")
+
+        body = self.client.get(self.URL, **auth(plan="ADVANCED")).json()
+
+        self.assertEqual((body["used"], body["max"], body["batchSize"]), (2, 30, 20))
+
+    def test_post_increments_usage(self):
+        self.client.post(URL, **auth())
+        self.assertEqual(self.client.get(self.URL, **auth()).json()["used"], 1)
+
+    def test_unknown_plan(self):
+        response = self.client.get(self.URL, **auth(plan="GOLD"))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "VALIDATION_ERROR")

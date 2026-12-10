@@ -147,6 +147,11 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "0.1.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "SCHEMA_PATH_PREFIX": r"/api/v1",
+    # Varios modelos tienen un campo "status" con valores distintos: nombres claros en Swagger.
+    "ENUM_NAME_OVERRIDES": {
+        "BatchStatusEnum": "recommendations.models.RecommendationBatch.Status",
+        "RecommendationStatusEnum": "recommendations.models.Recommendation.Status",
+    },
     "POSTPROCESSING_HOOKS": [
         "drf_spectacular.hooks.postprocess_schema_enums",
         "drf_spectacular.contrib.djangorestframework_camel_case.camelize_serializer_fields",

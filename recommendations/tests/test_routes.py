@@ -6,8 +6,6 @@ USER = {"HTTP_AUTHORIZATION": "Bearer dummy-u_123"}
 
 # (método, ruta, ¿requiere token?)
 ROUTES = [
-    ("get", "/api/v1/recommendation-batches", True),
-    ("get", "/api/v1/recommendation-batches/b_77", True),
     ("get", "/api/v1/recommendations?status=PENDING", True),
     ("get", "/api/v1/recommendations/r_1", True),
     ("patch", "/api/v1/recommendations/r_1", True),
@@ -16,7 +14,6 @@ ROUTES = [
     ("put", "/api/v1/preferences", True),
     ("get", "/api/v1/similar-books/bk_0001?limit=3", False),
     ("get", "/api/v1/trending?period=week", False),
-    ("get", "/api/v1/recommendation-usage/me", True),
     ("post", "/api/v1/dev/events", False),
     ("post", "/api/v1/dev/recalculate", False),
 ]
