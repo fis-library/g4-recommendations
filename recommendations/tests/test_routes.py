@@ -14,7 +14,6 @@ ROUTES = [
     ("put", "/api/v1/preferences", True),
     ("get", "/api/v1/similar-books/bk_0001?limit=3", False),
     ("get", "/api/v1/trending?period=week", False),
-    ("post", "/api/v1/dev/events", False),
 ]
 
 

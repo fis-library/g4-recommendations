@@ -7,6 +7,7 @@ Hecho:
 - ``BatchSerializer`` (lista, sin ``recommendations``) y ``BatchDetailSerializer`` (con ellas).
 - ``RecommendationUsageSerializer``: GET /recommendation-usage/me.
 - ``RecalculateResultSerializer``: POST /dev/recalculate.
+- ``DevEventSerializer`` / ``DevEventResultSerializer``: POST /dev/events.
 
 Pendiente (otros issues):
 
@@ -18,6 +19,7 @@ Pendiente (otros issues):
 
 from rest_framework import serializers
 
+from recommendations.event_handlers import EVENT_TYPES
 from recommendations.models import Recommendation, RecommendationBatch
 
 
@@ -61,6 +63,24 @@ class PaginatedBatchListSerializer(serializers.Serializer):
     next = serializers.CharField(allow_null=True)
     previous = serializers.CharField(allow_null=True)
     results = BatchSerializer(many=True)
+
+
+class DevEventSerializer(serializers.Serializer):
+    """Entrada de POST /dev/events: ``{ "type": "progress.completed", "data": {...} }``."""
+
+    type = serializers.ChoiceField(choices=EVENT_TYPES)
+    data = serializers.DictField()
+
+
+class DevEventResultSerializer(serializers.Serializer):
+    """Respuesta 202 de POST /dev/events. ``kind`` y ``deleted`` según el tipo de evento."""
+
+    type = serializers.CharField()
+    result = serializers.ChoiceField(
+        choices=["SIGNAL_SAVED", "SIGNAL_DELETED", "SIGNALS_DELETED", "USER_DATA_DELETED", "LOGGED_ONLY"]
+    )
+    kind = serializers.CharField(required=False)
+    deleted = serializers.JSONField(required=False, help_text="Número de filas, o por colección en user.deleted.")
 
 
 class RecalculateCreatedSerializer(serializers.Serializer):

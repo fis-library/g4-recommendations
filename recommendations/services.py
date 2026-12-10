@@ -11,11 +11,12 @@ Hecho:
 - Consultar mis lotes y el detalle de uno (FREQ-002) y el uso del mes.
 - Recálculo automático (FREQ-010): lotes SCHEDULED para MEDIUM y ADVANCED.
 
+Los eventos entrantes (FREQ-011, FREQ-013) están en ``event_handlers.py``.
+
 Pendiente (otros issues):
 
 - Responder a una recomendación; ACCEPTED hace el POST (mock) a la wishlist de Biblioteca.
 - Preferencias (PREQ-004) y borrado del perfil de gustos al desactivar la personalización.
-- Handlers de eventos entrantes (FREQ-011, FREQ-013).
 """
 
 from datetime import datetime, timedelta, timezone as dt_timezone

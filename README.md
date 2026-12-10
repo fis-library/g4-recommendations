@@ -14,6 +14,7 @@ Puerto local **8011**, base de datos `recommendations_db`.
 | Implementado | Rutas |
 |---|---|
 | Lotes de recomendaciones (FREQ-001, 002, 010) | `POST/GET /recommendation-batches`, `GET /recommendation-batches/{batchId}`, `GET /recommendation-usage/me`, `POST /dev/recalculate` |
+| Eventos entrantes: perfil de gustos y usuario eliminado (FREQ-011, 013) | `POST /dev/events` (tipos y efectos en `recommendations/event_handlers.py`) |
 | Interna | `/health`, `/ready`, `/docs` |
 
 ## Lotes de recomendaciones (mock)

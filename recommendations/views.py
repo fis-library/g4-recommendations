@@ -4,7 +4,7 @@ aplicar autenticación y permisos). Ver «Endpoints de la API» en el documento 
 """
 
 from django.urls import reverse
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.response import Response
 
@@ -13,10 +13,13 @@ from common.serializers import ErrorSerializer
 from common.stubs import stub
 from common.views import BaseAPIView, InternalAPIView
 from recommendations import services
+from recommendations.event_handlers import EVENT_TYPES, handle_event
 from recommendations.serializers import (
     BatchCreatedSerializer,
     BatchDetailSerializer,
     BatchSerializer,
+    DevEventResultSerializer,
+    DevEventSerializer,
     PaginatedBatchListSerializer,
     RecalculateResultSerializer,
     RecommendationUsageSerializer,
@@ -154,7 +157,45 @@ class MyUsageView(BaseAPIView):
 class DevEventView(InternalAPIView):
     """/dev/events (solo dummy): eventos de FREQ-011 y user.deleted"""
 
-    post = stub("Interna", "Simula un evento entrante", "FREQ-011, FREQ-013")
+    @extend_schema(
+        tags=["Interna"],
+        summary="Simula un evento entrante",
+        description=(
+            "Requisitos: FREQ-011, FREQ-013. Solo en la dummy, sustituye a Pub/Sub. Tipos: "
+            + ", ".join(f"`{t}`" for t in EVENT_TYPES)
+            + ". Los de reseñas, biblioteca y lecturas guardan o borran señales del perfil de "
+            "gustos; `user.deleted` borra lotes, recomendaciones, preferencias y señales del "
+            "usuario; `catalog.book.created/updated` solo se registran en el log y "
+            "`catalog.book.deleted` borra las señales del libro (pendiente de IREQ-005)."
+        ),
+        request=DevEventSerializer,
+        responses={
+            202: DevEventResultSerializer,
+            400: OpenApiResponse(ErrorSerializer, description="VALIDATION_ERROR (tipo desconocido o data incompleto)"),
+        },
+        examples=[
+            OpenApiExample(
+                "Lectura completada",
+                request_only=True,
+                value={"type": "progress.completed", "data": {"userId": "u_123", "bookId": "bk_0003"}},
+            ),
+            OpenApiExample(
+                "Reseña creada",
+                request_only=True,
+                value={"type": "review.created", "data": {"userId": "u_123", "bookId": "bk_0001", "rating": 4}},
+            ),
+            OpenApiExample(
+                "Usuario eliminado",
+                request_only=True,
+                value={"type": "user.deleted", "data": {"userId": "u_123"}},
+            ),
+        ],
+    )
+    def post(self, request):
+        serializer = DevEventSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = handle_event(serializer.validated_data["type"], serializer.validated_data["data"])
+        return Response(result, status=status.HTTP_202_ACCEPTED)
 
 
 class DevRecalculateView(InternalAPIView):
