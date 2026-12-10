@@ -40,6 +40,7 @@ python -m venv .venv
 pip install -r requirements.txt
 cp .env.example .env                    # opcional, los valores por defecto ya sirven
 python manage.py migrate
+python manage.py seed                    # datos de prueba para u_123 (--reset borra los de todos)
 python manage.py runserver 8011
 python manage.py test                   # necesita Mongo arrancado
 ```
@@ -85,7 +86,7 @@ curl -X POST localhost:8011/api/v1/dev/recalculate
    ├─ views.py        un APIView por ruta; los métodos son stub(...) hasta implementarlos
    ├─ urls.py         rutas del documento
    ├─ models.py, serializers.py, services.py, engine.py   (docstring con lo que irá en cada uno)
-   ├─ management/commands/seed.py              python manage.py seed (pendiente)
+   ├─ management/commands/seed.py              python manage.py seed (datos de prueba)
    └─ tests/
 ```
 

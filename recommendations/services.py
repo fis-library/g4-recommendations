@@ -83,22 +83,7 @@ def complete_batch(batch):
     if not claimed:
         return False
 
-    candidates = engine.build_candidates(batch.user_id, batch.strategy, batch.size)
-    Recommendation.objects.bulk_create(
-        [
-            Recommendation(
-                batch=batch,
-                user_id=batch.user_id,
-                book_id=c.book_id,
-                score=c.score,
-                reason_text=c.reason_text,
-                reason_book_id=c.reason_book_id,
-                reason_genre=c.reason_genre,
-                created_at=finished_at,
-            )
-            for c in candidates
-        ]
-    )
+    recommendations = create_recommendations(batch, finished_at)
     batch.status = RecommendationBatch.Status.DONE
     batch.finished_at = finished_at
 
@@ -109,10 +94,30 @@ def complete_batch(batch):
             "userId": batch.user_id,
             "origin": batch.origin,
             "strategy": batch.strategy,
-            "count": len(candidates),
+            "count": len(recommendations),
         },
     )
     return True
+
+
+def create_recommendations(batch, created_at):
+    """Crea las recomendaciones del lote con el motor (sin cambiar su estado ni publicar nada)."""
+    candidates = engine.build_candidates(batch.user_id, batch.strategy, batch.size)
+    return Recommendation.objects.bulk_create(
+        [
+            Recommendation(
+                batch=batch,
+                user_id=batch.user_id,
+                book_id=c.book_id,
+                score=c.score,
+                reason_text=c.reason_text,
+                reason_book_id=c.reason_book_id,
+                reason_genre=c.reason_genre,
+                created_at=created_at,
+            )
+            for c in candidates
+        ]
+    )
 
 
 def complete_due_batches(user_id=None):
