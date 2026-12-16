@@ -1,6 +1,5 @@
 """
-Vistas del micro de Recomendaciones. Las que siguen como ``stub(...)`` responden 501 (tras
-aplicar autenticación y permisos). Ver «Endpoints de la API» en el documento de requisitos.
+Vistas del micro de Recomendaciones. Ver «Endpoints de la API» en el documento de requisitos.
 """
 
 from django.urls import reverse
@@ -8,12 +7,14 @@ from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiRespo
 from rest_framework import status
 from rest_framework.response import Response
 
+from common.exceptions import ApiError
 from common.pagination import DefaultLimitOffsetPagination
+from common.plans import require_feature
 from common.serializers import ErrorSerializer
-from common.stubs import stub
 from common.views import BaseAPIView, InternalAPIView
-from recommendations import services
+from recommendations import engine, services
 from recommendations.event_handlers import EVENT_TYPES, handle_event
+from recommendations.models import Recommendation
 from recommendations.serializers import (
     BatchCreatedSerializer,
     BatchDetailSerializer,
@@ -21,11 +22,24 @@ from recommendations.serializers import (
     DevEventResultSerializer,
     DevEventSerializer,
     PaginatedBatchListSerializer,
+    PreferencesSerializer,
     RecalculateResultSerializer,
+    RecommendationQuerySerializer,
+    RecommendationResponseSerializer,
+    RecommendationSerializer,
     RecommendationUsageSerializer,
+    SimilarBooksQuerySerializer,
+    SimilarBooksSerializer,
+    TrendingQuerySerializer,
+    TrendingSerializer,
 )
 
 TAG = "Recomendaciones"
+PREFERENCES_LABEL = "Las preferencias de género e idioma"
+
+
+def error(description):
+    return OpenApiResponse(ErrorSerializer, description=description)
 
 
 class BatchListView(BaseAPIView):
@@ -101,36 +115,175 @@ class BatchDetailView(BaseAPIView):
 class RecommendationListView(BaseAPIView):
     """/recommendations"""
 
-    get = stub(TAG, "Mis recomendaciones con filtros", "FREQ-003, PREQ-004")
+    @extend_schema(
+        tags=[TAG],
+        summary="Mis recomendaciones con filtros",
+        description="FREQ-003. Por defecto, las del último lote terminado, de mayor a menor afinidad. "
+        "Filtrar por genre o language exige MEDIUM o ADVANCED (PREQ-004). Sin lotes responde una lista "
+        "vacía y el frontend pide /trending. reason solo se rellena en ADVANCED.",
+        parameters=[
+            OpenApiParameter("status", str, enum=Recommendation.Status.values),
+            OpenApiParameter("batchId", str, description="Por defecto, el último lote terminado"),
+            OpenApiParameter("genre", str),
+            OpenApiParameter("language", str, description="ISO 639-1"),
+            OpenApiParameter("limit", int),
+            OpenApiParameter("offset", int),
+        ],
+        responses={
+            200: RecommendationSerializer(many=True),
+            400: error("VALIDATION_ERROR"),
+            401: error("UNAUTHENTICATED"),
+            403: error("FEATURE_NOT_IN_PLAN (recommendationPreferences)"),
+        },
+    )
+    def get(self, request):
+        query = RecommendationQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+        if params.get("genre") or params.get("language"):
+            require_feature(request, "recommendationPreferences", "Filtrar por género o idioma")
+
+        recommendations = services.list_recommendations(
+            request.user,
+            status_filter=params.get("status"),
+            batch_id=params.get("batchId"),
+            genre=params.get("genre"),
+            language=params.get("language"),
+        )
+        paginator = DefaultLimitOffsetPagination()
+        page = paginator.paginate_queryset(recommendations, request, view=self)
+        data = [services.recommendation_dict(rec, request) for rec in page]
+        return paginator.get_paginated_response(RecommendationSerializer(data, many=True).data)
 
 
 class RecommendationDetailView(BaseAPIView):
     """/recommendations/{recId}"""
 
-    get = stub(TAG, "Detalle con motivo", "FREQ-004, PREQ-003")
-    patch = stub(TAG, "Añadir a wishlist, descartar o no me interesa", "FREQ-005")
-    delete = stub(TAG, "Elimina una recomendación", "FREQ-006")
+    @extend_schema(
+        tags=[TAG],
+        summary="Detalle con motivo",
+        description="FREQ-004. El motivo (reason) solo se ve en ADVANCED (PREQ-003); en BASIC y MEDIUM "
+        "reason es null y reasonLocked true, para que el frontend muestre «en ADVANCED».",
+        responses={200: RecommendationSerializer, 401: error("UNAUTHENTICATED"), 404: error("RECOMMENDATION_NOT_FOUND")},
+    )
+    def get(self, request, rec_id):
+        rec = services.get_recommendation(request.user, rec_id)
+        return Response(RecommendationSerializer(services.recommendation_dict(rec, request)).data)
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Añadir a wishlist, descartar o no me interesa",
+        description="FREQ-005. Solo si está PENDING. ACCEPTED añade el libro a la wishlist de Biblioteca "
+        "(mock: log; bk_0009 simula que Biblioteca no responde y devuelve 503 sin cambiar el estado).",
+        request=RecommendationResponseSerializer,
+        responses={
+            200: RecommendationSerializer,
+            400: error("VALIDATION_ERROR"),
+            401: error("UNAUTHENTICATED"),
+            404: error("RECOMMENDATION_NOT_FOUND"),
+            409: error("ALREADY_RESPONDED"),
+            503: error("DEPENDENCY_UNAVAILABLE (Biblioteca)"),
+        },
+    )
+    def patch(self, request, rec_id):
+        serializer = RecommendationResponseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        rec = services.respond(request.user, rec_id, serializer.validated_data["status"])
+        return Response(RecommendationSerializer(services.recommendation_dict(rec, request)).data)
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Elimina una recomendación",
+        description="FREQ-006.",
+        request=None,
+        responses={204: None, 401: error("UNAUTHENTICATED"), 404: error("RECOMMENDATION_NOT_FOUND")},
+    )
+    def delete(self, request, rec_id):
+        services.delete_recommendation(request.user, rec_id)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class PreferencesView(BaseAPIView):
     """/preferences"""
 
-    get = stub("Preferencias", "Mis preferencias", "FREQ-007")
-    put = stub("Preferencias", "Guarda mis preferencias", "FREQ-007, PREQ-004")
+    @extend_schema(
+        tags=["Preferencias"],
+        summary="Mis preferencias",
+        description="FREQ-007. Si nunca se han guardado, valores por defecto (personalización activa y "
+        "listas vacías, updatedAt null).",
+        responses={200: PreferencesSerializer, 401: error("UNAUTHENTICATED")},
+    )
+    def get(self, request):
+        return Response(PreferencesSerializer(services.get_preferences(request.user)).data)
+
+    @extend_schema(
+        tags=["Preferencias"],
+        summary="Guarda mis preferencias",
+        description="FREQ-007 y PREQ-004. Reemplaza las preferencias (las listas que falten quedan vacías). "
+        "Géneros e idiomas exigen MEDIUM o ADVANCED; activar o desactivar la personalización se permite "
+        "en todos los planes. Desactivarla borra el perfil de gustos.",
+        request=PreferencesSerializer,
+        responses={
+            200: PreferencesSerializer,
+            400: error("VALIDATION_ERROR (género que no existe o en las dos listas)"),
+            401: error("UNAUTHENTICATED"),
+            403: error("FEATURE_NOT_IN_PLAN (recommendationPreferences)"),
+        },
+    )
+    def put(self, request):
+        serializer = PreferencesSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if services.uses_plan_preferences(data):
+            require_feature(request, "recommendationPreferences", PREFERENCES_LABEL)
+        return Response(PreferencesSerializer(services.save_preferences(request.user, data)).data)
 
 
 class SimilarBooksView(BaseAPIView):
     """/similar-books/{bookId}"""
 
     public_methods = {"GET"}
-    get = stub("Descubrir", "Libros parecidos", "FREQ-008, PREQ-005")
+
+    @extend_schema(
+        tags=["Descubrir"],
+        summary="Libros parecidos",
+        description="FREQ-008 y PREQ-005 (todos los planes). Por similitud de géneros, autores e idioma, "
+        "con % de afinidad (0-1). No es personalizado.",
+        parameters=[OpenApiParameter("limit", int, description="1-20, por defecto 3")],
+        responses={200: SimilarBooksSerializer, 400: error("VALIDATION_ERROR"), 404: error("BOOK_NOT_FOUND")},
+    )
+    def get(self, request, book_id):
+        query = SimilarBooksQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        results = engine.similar_books(book_id, query.validated_data["limit"])
+        if results is None:
+            raise ApiError(status.HTTP_404_NOT_FOUND, "BOOK_NOT_FOUND", "El libro no existe.")
+        return Response(SimilarBooksSerializer({"book_id": book_id, "results": results}).data)
 
 
 class TrendingView(BaseAPIView):
     """/trending?period=week|month&genre=&limit="""
 
     public_methods = {"GET"}
-    get = stub("Descubrir", "Tendencias de la semana o del mes", "FREQ-009, PREQ-005")
+
+    @extend_schema(
+        tags=["Descubrir"],
+        summary="Tendencias de la semana o del mes",
+        description="FREQ-009 y PREQ-005 (todos los planes). Los libros mejor valorados y más añadidos "
+        "del periodo. Respaldo para usuarios nuevos y cuando falla el recomendador.",
+        parameters=[
+            OpenApiParameter("period", str, enum=list(engine.PERIODS), description="Por defecto week"),
+            OpenApiParameter("genre", str),
+            OpenApiParameter("limit", int, description="1-50, por defecto 5"),
+        ],
+        responses={200: TrendingSerializer, 400: error("VALIDATION_ERROR")},
+    )
+    def get(self, request):
+        query = TrendingQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+        results = engine.trending(params["period"], params.get("genre"), params["limit"])
+        return Response(TrendingSerializer({"period": params["period"], "results": results}).data)
 
 
 class MyUsageView(BaseAPIView):

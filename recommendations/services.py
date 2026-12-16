@@ -10,15 +10,14 @@ Hecho:
   primera vez que alguien lo consulta pasado ese tiempo (``complete_due_batches``).
 - Consultar mis lotes y el detalle de uno (FREQ-002) y el uso del mes.
 - Recálculo automático (FREQ-010): lotes SCHEDULED para MEDIUM y ADVANCED.
+- Preferencias (FREQ-007, PREQ-004) y borrado del perfil de gustos al desactivar la personalización.
+- Mis recomendaciones: listado con filtros, detalle con motivo, responder (ACCEPTED hace el
+  POST mock a la wishlist de Biblioteca) y eliminar (FREQ-003 a FREQ-006).
 
 Los eventos entrantes (FREQ-011, FREQ-013) están en ``event_handlers.py``.
-
-Pendiente (otros issues):
-
-- Responder a una recomendación; ACCEPTED hace el POST (mock) a la wishlist de Biblioteca.
-- Preferencias (PREQ-004) y borrado del perfil de gustos al desactivar la personalización.
 """
 
+import logging
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.conf import settings
@@ -27,13 +26,22 @@ from rest_framework import status
 
 from common.events import publish
 from common.exceptions import ApiError
-from common.mock_data import users as mock_users
+from common.mock_data import get_book, users as mock_users
 from common.plans import get_limit, get_plan, next_renewal_date, usage_limit_exceeded
 from recommendations import engine
-from recommendations.models import Recommendation, RecommendationBatch
+from recommendations.models import Preferences, Recommendation, RecommendationBatch, UserSignal
+
+logger = logging.getLogger("mocks")
 
 BATCH_LIMIT = "maxRecommendationBatches"
 BATCH_SIZE = "recommendationBatchSize"
+
+# Estados con los que el usuario puede responder a una recomendación (FREQ-005)
+RESPONSE_STATUSES = (
+    Recommendation.Status.ACCEPTED,
+    Recommendation.Status.DISMISSED,
+    Recommendation.Status.NOT_INTERESTED,
+)
 
 
 # Uso mensual (PREQ-001)
@@ -237,3 +245,161 @@ def monthly_usage(request):
         "batch_size": get_limit(request, BATCH_SIZE),
         "renews_at": next_renewal_date(),
     }
+
+
+# --- Preferencias (FREQ-007) ---
+
+DEFAULT_PREFERENCES = {
+    "personalization_enabled": True,
+    "liked_genres": [],
+    "excluded_genres": [],
+    "languages": [],
+    "updated_at": None,
+}
+
+
+def _preferences_dict(prefs):
+    return {
+        "personalization_enabled": prefs.personalization_enabled,
+        "liked_genres": list(prefs.liked_genres or []),
+        "excluded_genres": list(prefs.excluded_genres or []),
+        "languages": list(prefs.languages or []),
+        "updated_at": prefs.updated_at,
+    }
+
+
+def get_preferences(user):
+    """Preferencias guardadas o, si nunca las guardó, los valores por defecto."""
+    prefs = Preferences.objects.filter(user_id=user.id).first()
+    return _preferences_dict(prefs) if prefs else dict(DEFAULT_PREFERENCES)
+
+
+def uses_plan_preferences(data):
+    """True si la petición usa algo que exige recommendationPreferences (géneros o idiomas)."""
+    return bool(data["liked_genres"] or data["excluded_genres"] or data["languages"])
+
+
+def save_preferences(user, data):
+    """Guarda (reemplaza) las preferencias. Desactivar la personalización borra el perfil de gustos."""
+    prefs, _ = Preferences.objects.update_or_create(
+        user_id=user.id,
+        defaults=data,
+    )
+    if not data["personalization_enabled"]:
+        deleted, _ = UserSignal.objects.filter(user_id=user.id).delete()
+        logger.info("personalización desactivada para %s: %s señales borradas", user.id, deleted)
+    return _preferences_dict(prefs)
+
+
+# --- Mis recomendaciones (FREQ-003 a FREQ-006) ---
+
+
+def recommendation_not_found():
+    return ApiError(status.HTTP_404_NOT_FOUND, "RECOMMENDATION_NOT_FOUND", "La recomendación no existe.")
+
+
+def latest_batch_id(user):
+    """Último lote terminado del usuario (por defecto se muestran sus recomendaciones)."""
+    complete_due_batches(user.id)
+    batch = (
+        RecommendationBatch.objects.filter(user_id=user.id, status=RecommendationBatch.Status.DONE)
+        .order_by("-created_at").first()
+    )
+    return batch.pk if batch else None
+
+
+def list_recommendations(user, status_filter=None, batch_id=None, genre=None, language=None):
+    """
+    Recomendaciones del usuario (lista, ya filtrada, para paginar), de mayor a menor afinidad.
+    Sin lotes: lista vacía (el frontend pide /trending).
+    """
+    batch_id = batch_id or latest_batch_id(user)
+    if batch_id is None:
+        return []
+    queryset = Recommendation.objects.filter(user_id=user.id, batch_id=batch_id)
+    if status_filter:
+        queryset = queryset.filter(status=status_filter)
+    recommendations = list(queryset.order_by("-score", "book_id"))
+
+    if genre or language:
+        def matches(rec):
+            card = engine.book_card(rec.book_id) or {}
+            if genre and genre.casefold() not in {g.casefold() for g in card.get("genres", [])}:
+                return False
+            return not (language and card.get("language") != language)
+        recommendations = [rec for rec in recommendations if matches(rec)]
+    return recommendations
+
+
+def get_recommendation(user, rec_id):
+    rec = Recommendation.objects.filter(pk=rec_id, user_id=user.id).first()
+    if rec is None:
+        raise recommendation_not_found()
+    return rec
+
+
+def recommendation_dict(rec, request):
+    """Representación de la API. El motivo solo se ve en ADVANCED (PREQ-003); si no, reasonLocked."""
+    explanations = bool(get_limit(request, "recommendationExplanations"))
+    reason = None
+    if explanations and rec.reason_text:
+        reason = {
+            "text": rec.reason_text,
+            "based_on_book_id": rec.reason_book_id or None,
+            "based_on_genre": rec.reason_genre or None,
+        }
+    book = get_book(rec.book_id)
+    return {
+        "id": rec.pk,
+        "batch_id": rec.batch_id,
+        "book_id": rec.book_id,
+        "book": engine.book_card(rec.book_id),  # futuro: Catálogo o el componente de G1
+        "score": rec.score,
+        "average_rating": engine.average_rating(book) if book else None,  # futuro: Reseñas
+        "status": rec.status,
+        "reason": reason,
+        "reason_locked": not explanations,
+        "created_at": rec.created_at,
+        "responded_at": rec.responded_at,
+    }
+
+
+def add_to_wishlist(user, book_id):
+    """
+    POST a la wishlist de Biblioteca (G5). Mock: se escribe en el log.
+    ``settings.WISHLIST_FAILURE_BOOK_ID`` simula que Biblioteca no responde (503).
+    """
+    if book_id == settings.WISHLIST_FAILURE_BOOK_ID:
+        logger.warning("POST wishlist %s %s: Biblioteca no responde (simulado)", user.id, book_id)
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "DEPENDENCY_UNAVAILABLE",
+            "Biblioteca no responde. La recomendación sigue pendiente; inténtalo más tarde.",
+            dependency="library",
+        )
+    logger.info("POST wishlist %s %s: añadido (simulado)", user.id, book_id)
+
+
+def respond(user, rec_id, new_status):
+    """Responde a una recomendación pendiente (FREQ-005). ACCEPTED la añade a la wishlist."""
+    rec = get_recommendation(user, rec_id)
+    if rec.status != Recommendation.Status.PENDING:
+        raise ApiError(status.HTTP_409_CONFLICT, "ALREADY_RESPONDED", "Ya has respondido a esta recomendación.",
+                       currentStatus=rec.status)
+
+    if new_status == Recommendation.Status.ACCEPTED:
+        add_to_wishlist(user, rec.book_id)  # si falla, 503 y la recomendación sigue PENDING
+
+    now = timezone.now()
+    # Solo se actualiza si sigue PENDING (dos respuestas a la vez: gana la primera)
+    updated = Recommendation.objects.filter(pk=rec.pk, status=Recommendation.Status.PENDING).update(
+        status=new_status, responded_at=now
+    )
+    if not updated:
+        raise ApiError(status.HTTP_409_CONFLICT, "ALREADY_RESPONDED", "Ya has respondido a esta recomendación.")
+    rec.status, rec.responded_at = new_status, now
+    return rec
+
+
+def delete_recommendation(user, rec_id):
+    get_recommendation(user, rec_id).delete()
